@@ -110,5 +110,10 @@ if n==0 and 'guard ready, !started, beat != nil' not in s and 'guard ready, !sta
     raise SystemExit("Could not identify original start() method safely")
 
 # The updater uses AppKit NSAlert and SwiftURLSession, already imported in this source.
+# Refresh the dropdowns at startup regardless of whether activation came from
+# the original VibeStudio version or from the migrated code.
+s=s.replace(".task { await checkOnLaunch(); await s.activate() }",
+            ".task { s.refreshDevices(); await checkOnLaunch(); await s.activate() }")
+
 p.write_text(s)
 print("OneTake hotfix applied: device state + independent microphone startup + safe capture")
