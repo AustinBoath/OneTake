@@ -3,6 +3,7 @@ import AVFoundation
 import AppKit
 import CoreAudio
 import UniformTypeIdentifiers
+import AudioToolbox
 
 struct VocalTake: Identifiable, Codable {
     var id = UUID()
@@ -176,7 +177,13 @@ final class LivePitchTracker: @unchecked Sendable {
     var engine = AVAudioEngine()
     var monitor = AVAudioMixerNode()
     let gainEQ = AVAudioUnitEQ(numberOfBands: 0)
-    let compressor = AVAudioUnitDynamicsProcessor()
+    let compressor = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0,
+        componentFlagsMask: 0
+    ))
     let pitchUnit = AVAudioUnitTimePitch()
     let pitchTracker = LivePitchTracker()
     private var lastPitchCents: Float = 0
@@ -231,11 +238,6 @@ final class LivePitchTracker: @unchecked Sendable {
         engine.attach(pitchUnit)
         // +dB is digital gain on the MONITOR path only. Raw WAV files remain untouched.
         gainEQ.globalGain = Float(micGainDB)
-        compressor.threshold = -16
-        compressor.headRoom = 8
-        compressor.attackTime = 0.001
-        compressor.releaseTime = 0.08
-        compressor.masterGain = -2
         pitchUnit.overlap = 4
         pitchUnit.rate = 1
         engine.connect(input, to: gainEQ, format: format)
@@ -512,6 +514,10 @@ struct MainView: View {
     @StateObject private var model = Studio()
     @State private var newLayer = ""
     @State private var loading = true
+    @AppStorage("onetake.key.retry") private var retryKey = "r"
+    @AppStorage("onetake.key.lock") private var lockKey = "y"
+    @State private var shortcutsExpanded = false
+    private let shortcutOptions = Array("abcdefghijklmnopqrstuvwxyz").map { String($0) }
     private func checkRelease() async {
         defer { loading = false }
         guard let url = URL(string: "https://api.github.com/repos/AustinBoath/OneTake/releases/latest") else { return }
@@ -638,14 +644,34 @@ struct MainView: View {
                 TextField("BPM", value: $model.bpm, format: .number).frame(width: 60)
             }.disabled(!model.started)
             HStack(spacing: 14) {
-                Button("R · Retry / archive") { model.retry() }
-                    .keyboardShortcut("r", modifiers: [])
+                Button("\(retryKey.uppercased()) · Retry / archive") { model.retry() }
+                    .keyboardShortcut(KeyEquivalent(Character(retryKey)), modifiers: [])
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
-                Button("Y · Lock take & continue") { model.keep() }
-                    .keyboardShortcut("y", modifiers: [])
+                Button("\(lockKey.uppercased()) · Lock take & continue") { model.keep() }
+                    .keyboardShortcut(KeyEquivalent(Character(lockKey)), modifiers: [])
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .buttonStyle(.borderedProminent).tint(.green)
             }.disabled(!model.playing)
+            DisclosureGroup("Keyboard shortcuts", isExpanded: $shortcutsExpanded) {
+                HStack(spacing: 18) {
+                    Picker("Retry", selection: $retryKey) {
+                        ForEach(shortcutOptions.filter { $0 != lockKey }, id: \.self) { key in
+                            Text(key.uppercased()).tag(key)
+                        }
+                    }.frame(width: 170)
+                    Picker("Lock take", selection: $lockKey) {
+                        ForEach(shortcutOptions.filter { $0 != retryKey }, id: \.self) { key in
+                            Text(key.uppercased()).tag(key)
+                        }
+                    }.frame(width: 190)
+                    Button("Reset defaults") {
+                        retryKey = "r"
+                        lockKey = "y"
+                    }
+                    Spacer()
+                    Text("Shortcuts save automatically.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 TextField("New layer", text: $newLayer).frame(width: 150)
                 Button("Add layer") {
