@@ -76,6 +76,15 @@ if 'Button("Check updates"' not in s:
 s=s.replace('Text("CREATE NOW. PRODUCE LATER.")','Text("v0.3.0 • CREATE NOW. PRODUCE LATER.")')
 p.write_text(s)
 PY
+# Repair the malformed literal backslash-n left by the original patch generator.
+python3 - <<'PY'
+from pathlib import Path
+p = Path("scripts/patch-features.py")
+s = p.read_text()
+s = s.replace(chr(92) + "n" + "p.write_text(s)", "p.write_text(s)")
+p.write_text(s)
+PY
+python3 -m py_compile scripts/patch-features.py
 python3 scripts/patch-features.py
 echo "Building OneTake v0.3.0..."
 ./build.command
