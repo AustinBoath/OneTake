@@ -247,43 +247,70 @@ final class LivePitchTracker: @unchecked Sendable {
             capture.process(buffer)
             pitchTracker.analyse(buffer, rate: format.sampleRate)
         }
-        // Prefer a short, proven microphone monitoring chain on startup.
-        // Pitch shifting must not prevent the performer from hearing their voice.
-        // Leave raw capture connected to the input tap before all effects.
-        engine.connect(input, to: gainEQ, format: format)
-        engine.connect(gainEQ, to: monitor, format: nil)
-        engine.connect(monitor, to: engine.mainMixerNode, format: nil)
-        engine.connect(player, to: engine.mainMixerNode, format: nil)
-        updateLevels()
+        // Attempt a small pitch processing graph first. If the TimePitch
+        // unit rejects the hardware format, reconnect the same input through
+        // gain only, never leaving the microphone silent.
+        func connectMonitor(_ usePitch: Bool) {
+            engine.stop()
+            engine.disconnectNodeOutput(input)
+            engine.disconnectNodeOutput(gainEQ)
+            engine.disconnectNodeOutput(pitchUnit)
+            engine.disconnectNodeOutput(monitor)
+            engine.disconnectNodeOutput(player)
+            engine.connect(input, to: gainEQ, format: format)
+            if usePitch {
+                engine.connect(gainEQ, to: pitchUnit, format: nil)
+                engine.connect(pitchUnit, to: monitor, format: nil)
+            } else {
+                engine.connect(gainEQ, to: monitor, format: nil)
+            }
+            engine.connect(monitor, to: engine.mainMixerNode, format: nil)
+            engine.connect(player, to: engine.mainMixerNode, format: nil)
+            updateLevels()
+        }
+        var audioError: String? = nil
+        connectMonitor(true)
         do {
             try engine.start()
             ready = true
             gainUsable = true
-            pitchUsable = false
-            pitchStatus = "Pitch correction temporarily disabled — voice monitoring prioritised"
-            status = "Mic monitoring active, gain enabled. Dry recordings preserved."
+            pitchUsable = true
+            pitchUnit.pitch = 0
+            pitchStatus = "Listening for a note — pitch correction active on monitor"
+            status = "Live microphone monitoring and pitch correction active; raw takes stay dry."
         } catch {
-            let gainError = error.localizedDescription
-            // If even EQ gain is unsupported, restore direct microphone monitoring.
-            engine.stop()
-            engine.disconnectNodeOutput(input)
-            engine.disconnectNodeOutput(gainEQ)
-            engine.disconnectNodeOutput(monitor)
-            engine.connect(input, to: monitor, format: format)
-            engine.connect(monitor, to: engine.mainMixerNode, format: nil)
-            updateLevels()
+            audioError = error.localizedDescription
+            connectMonitor(false)
             do {
                 try engine.start()
                 ready = true
-                gainUsable = false
+                gainUsable = true
                 pitchUsable = false
-                pitchStatus = "Gain and pitch processing unavailable on this device"
-                status = "Direct mic monitoring active. Gain processing error: \(gainError)"
+                pitchStatus = "Pitch correction unavailable (audio unit); gain monitoring active"
+                status = "Voice monitoring active. Pitch processor error: \(audioError ?? "unknown")"
             } catch {
-                ready = false
-                active = false
-                status = "Audio monitoring failed: \(error.localizedDescription)"
-                return
+                let gainError = error.localizedDescription
+                engine.stop()
+                engine.disconnectNodeOutput(input)
+                engine.disconnectNodeOutput(gainEQ)
+                engine.disconnectNodeOutput(monitor)
+                engine.connect(input, to: monitor, format: format)
+                engine.connect(monitor, to: engine.mainMixerNode, format: nil)
+                engine.connect(player, to: engine.mainMixerNode, format: nil)
+                updateLevels()
+                do {
+                    try engine.start()
+                    ready = true
+                    pitchUsable = false
+                    gainUsable = false
+                    pitchStatus = "Processing unavailable; direct monitoring active"
+                    status = "Direct monitoring active (gain processor error: \(gainError))"
+                } catch {
+                    ready = false
+                    active = false
+                    status = "Audio monitoring failed: \(error.localizedDescription)"
+                    return
+                }
             }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -547,7 +574,7 @@ struct MainView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("OneTake").font(.largeTitle.bold())
-                    Text("v0.4.2 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
+                    Text("v0.4.3 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Check updates") { model.checkUpdates() }
