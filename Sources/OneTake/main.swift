@@ -259,12 +259,26 @@ final class LivePitchTracker: @unchecked Sendable {
                 Task { @MainActor [weak self] in self?.tick() }
             }
         } catch {
-            // If the TimePitch node cannot initialise with the current device
-            // format, do not pretend pitch correction is active.
-            status = "Pitch-correction audio chain unsupported: \(error.localizedDescription)"
-            pitchStatus = "Pitch correction unavailable on selected audio device"
-            ready = false
-            active = false
+            let pitchError = error.localizedDescription
+            // Reconnect microphone directly to monitoring if the pitch unit
+            // cannot initialise; preserve pre-FX recording and beat playback.
+            engine.stop()
+            engine.disconnectNodeOutput(engine.inputNode)
+            engine.connect(engine.inputNode, to: monitor, format: format)
+            do {
+                try engine.start()
+                ready = true
+                pitchUsable = false
+                pitchStatus = "Pitch correction unavailable on this audio device"
+                status = "Dry microphone monitoring active (pitch unit error: \(pitchError))"
+                timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.tick() }
+                }
+            } catch {
+                status = "Audio monitoring error: \(error.localizedDescription)"
+                ready = false
+                active = false
+            }
         }
     }
     func updateLevels() {
