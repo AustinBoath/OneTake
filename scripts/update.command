@@ -53,11 +53,11 @@ BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$NEW/Contents/In
 /usr/bin/codesign --verify "$NEW" >/dev/null 2>&1 || fail "Release code signature invalid."
 # Close app before replacing its bundle.
 for i in {1..60}; do
-  if ! /usr/bin/pgrep -f '/OneTake.app/Contents/MacOS/VibeStudio' >/dev/null 2>&1; then break; fi
+  if ! /usr/bin/pgrep -f '/OneTake.app/Contents/MacOS/OneTake' >/dev/null 2>&1; then break; fi
   /usr/bin/osascript -e 'tell application id "io.github.austinboath.onetake" to quit' >/dev/null 2>&1 || true
   /bin/sleep 1
 done
-if /usr/bin/pgrep -f '/OneTake.app/Contents/MacOS/VibeStudio' >/dev/null 2>&1; then fail "Quit OneTake and try again."; fi
+if /usr/bin/pgrep -f '/OneTake.app/Contents/MacOS/OneTake' >/dev/null 2>&1; then fail "Quit OneTake and try again."; fi
 BACKUP="$APP.backup"
 [ -e "$BACKUP" ] && /bin/rm -rf "$BACKUP"
 if ! /bin/mv "$APP" "$BACKUP"; then fail "Could not move existing app. Check folder permissions."; fi
