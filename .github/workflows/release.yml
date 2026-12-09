@@ -1,0 +1,29 @@
+name: macOS Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PLANNED=$(sed -n 's/^VERSION="\(.*\)"/\1/p' build.command)
+          test "$TAG" = "v$PLANNED" || { echo "Tag/build version mismatch: $TAG vs $PLANNED"; exit 1; }
+      - name: Build native app
+        run: bash build.command
+      - name: Package and checksum
+        run: |
+          ditto -c -k --keepParent OneTake.app OneTake-macOS.zip
+          shasum -a 256 OneTake-macOS.zip > SHA256SUMS.txt
+      - name: Publish versioned GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" OneTake-macOS.zip SHA256SUMS.txt --title "OneTake ${GITHUB_REF_NAME}" --notes "Experimental macOS release. Ad-hoc signed; not notarized. Vocal captures remain on your Mac."
