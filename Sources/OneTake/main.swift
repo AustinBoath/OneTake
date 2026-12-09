@@ -548,10 +548,42 @@ struct MainView: View {
     @StateObject private var model = Studio()
     @State private var newLayer = ""
     @State private var loading = true
-    @AppStorage("onetake.key.retry") private var retryKey = "r"
-    @AppStorage("onetake.key.lock") private var lockKey = "y"
+    @AppStorage("onetake.key.retry.v2") private var retryKey = "left"
+    @AppStorage("onetake.key.lock.v2") private var lockKey = "right"
     @State private var shortcutsExpanded = false
-    private let shortcutOptions = Array("abcdefghijklmnopqrstuvwxyz").map { String($0) }
+    @FocusState private var layerNameFocused: Bool
+    @State private var keyMonitor: Any?
+    private let shortcutOptions = ["left", "right"] + Array("abcdefghijklmnopqrstuvwxyz").map { String($0) }
+    private func shortcutName(_ value: String) -> String {
+        if value == "left" { return "←" }
+        if value == "right" { return "→" }
+        return value.uppercased()
+    }
+    private func matchesShortcut(_ event: NSEvent, binding: String) -> Bool {
+        if binding == "left" { return event.keyCode == 123 }
+        if binding == "right" { return event.keyCode == 124 }
+        return event.charactersIgnoringModifiers?.lowercased() == binding
+    }
+    private func installShortcuts() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            guard model.playing, NSApp.keyWindow != nil,
+                  !event.modifierFlags.contains(.command),
+                  !event.modifierFlags.contains(.control),
+                  !event.modifierFlags.contains(.option) else { return event }
+            if matchesShortcut(event, binding: retryKey) {
+                layerNameFocused = false
+                model.retry()
+                return nil
+            }
+            if matchesShortcut(event, binding: lockKey) {
+                layerNameFocused = false
+                model.keep()
+                return nil
+            }
+            return event
+        }
+    }
     private func checkRelease() async {
         defer { loading = false }
         guard let url = URL(string: "https://api.github.com/repos/AustinBoath/OneTake/releases/latest") else { return }
@@ -678,39 +710,47 @@ struct MainView: View {
                 TextField("BPM", value: $model.bpm, format: .number).frame(width: 60)
             }.disabled(!model.started)
             HStack(spacing: 14) {
-                Button("\(retryKey.uppercased()) · Retry / archive") { model.retry() }
-                    .keyboardShortcut(KeyEquivalent(Character(retryKey)), modifiers: [])
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                Button("\(lockKey.uppercased()) · Lock take & continue") { model.keep() }
-                    .keyboardShortcut(KeyEquivalent(Character(lockKey)), modifiers: [])
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .buttonStyle(.borderedProminent).tint(.green)
+                Button("\(shortcutName(retryKey)) · Retry / archive") {
+                    layerNameFocused = false
+                    model.retry()
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                Button("\(shortcutName(lockKey)) · Lock take & continue") {
+                    layerNameFocused = false
+                    model.keep()
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                .buttonStyle(.borderedProminent).tint(.green)
             }.disabled(!model.playing)
             DisclosureGroup("Keyboard shortcuts", isExpanded: $shortcutsExpanded) {
                 HStack(spacing: 18) {
                     Picker("Retry", selection: $retryKey) {
                         ForEach(shortcutOptions.filter { $0 != lockKey }, id: \.self) { key in
-                            Text(key.uppercased()).tag(key)
+                            Text(shortcutName(key)).tag(key)
                         }
                     }.frame(width: 170)
                     Picker("Lock take", selection: $lockKey) {
                         ForEach(shortcutOptions.filter { $0 != retryKey }, id: \.self) { key in
-                            Text(key.uppercased()).tag(key)
+                            Text(shortcutName(key)).tag(key)
                         }
                     }.frame(width: 190)
                     Button("Reset defaults") {
-                        retryKey = "r"
-                        lockKey = "y"
+                        retryKey = "left"
+                        lockKey = "right"
                     }
                     Spacer()
-                    Text("Shortcuts save automatically.").font(.caption).foregroundStyle(.secondary)
+                    Text("Shortcuts work while recording, even if a text field was selected.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack {
                 TextField("New layer", text: $newLayer).frame(width: 150)
+                    .focused($layerNameFocused)
+                    .onSubmit { layerNameFocused = false }
                 Button("Add layer") {
                     let name = newLayer.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
                     if !name.isEmpty && !model.layers.contains(name) { model.layers.append(name); newLayer = "" }
+                    layerNameFocused = false
                 }
                 Spacer()
                 Button("Open raw session") { if let folder = model.folder { NSWorkspace.shared.open(folder) } }
@@ -752,6 +792,13 @@ struct MainView: View {
                     }
                 }
             }
+        }
+        .onAppear { installShortcuts() }
+        .onDisappear {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        }
+        .onChange(of: model.playing) { playing in
+            if playing { layerNameFocused = false }
         }
         .task {
             await checkRelease()
