@@ -22,6 +22,7 @@ cp "$SOURCE/Sources/VibeStudio/VibeStudio.swift" Sources/VibeStudio/VibeStudio.s
 /usr/bin/curl -fsSL https://raw.githubusercontent.com/AustinBoath/OneTake/main/scripts/update.command -o scripts/update.command
 /usr/bin/curl -fsSL https://raw.githubusercontent.com/AustinBoath/OneTake/main/build.command -o build.command
 chmod +x build.command scripts/update.command
+/usr/bin/curl -fsSL https://raw.githubusercontent.com/AustinBoath/OneTake/main/scripts/patch-features.py -o scripts/patch-features.py
 /usr/bin/python3 - <<'PY'
 from pathlib import Path
 p=Path("Sources/VibeStudio/VibeStudio.swift")
@@ -75,6 +76,7 @@ if 'Button("Check updates"' not in s:
 s=s.replace('Text("CREATE NOW. PRODUCE LATER.")','Text("v0.3.0 • CREATE NOW. PRODUCE LATER.")')
 p.write_text(s)
 PY
+python3 scripts/patch-features.py
 echo "Building OneTake v0.3.0..."
 ./build.command
 mkdir -p "$HOME/Applications"
