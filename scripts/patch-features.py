@@ -82,8 +82,31 @@ start=s.index('struct StudioView: View')
 s=s[:start]+'''struct StudioView: View {
     @StateObject private var s = Studio()
     @State private var newLayer = ""
+    @State private var startupChecking = true
     private let orange = Color.orange
     private let green = Color.green
+    private func checkOnLaunch() async {
+        defer { startupChecking = false }
+        guard let url = URL(string: "https://api.github.com/repos/AustinBoath/OneTake/releases/latest") else { return }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 8
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = json["tag_name"] as? String else { return }
+            let latest = tag.replacingOccurrences(of: "v", with: "", range: tag.startIndex..<tag.index(after: tag.startIndex))
+            let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+            let a = latest.split(separator: ".").compactMap { Int($0) }
+            let b = current.split(separator: ".").compactMap { Int($0) }
+            if a.count == 3 && b.count == 3 && (a[0] > b[0] || (a[0] == b[0] && a[1] > b[1]) || (a[0] == b[0] && a[1] == b[1] && a[2] > b[2])) {
+                s.checkForUpdates()
+            }
+        } catch {
+            // Offline or no release: keep the studio available.
+        }
+    }
     var body: some View {
         VStack(spacing: 12) {
             HStack {
@@ -221,7 +244,22 @@ s=s[:start]+'''struct StudioView: View {
         .frame(minWidth: 850, minHeight: 620)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
-        .task { await s.activate() }
+        .overlay {
+            if startupChecking {
+                ZStack {
+                    Color(red: 0.055, green: 0.065, blue: 0.08).ignoresSafeArea()
+                    VStack(spacing: 18) {
+                        Image(systemName: "waveform").font(.system(size: 64)).foregroundStyle(.orange)
+                        Text("OneTake").font(.system(size: 42, weight: .bold))
+                        Text("CREATE NOW. PRODUCE LATER.").tracking(2).font(.caption).foregroundStyle(.secondary)
+                        ProgressView().controlSize(.large).padding(.top, 12)
+                        Text("Checking for updates…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(!startupChecking)
+        .task { await checkOnLaunch(); await s.activate() }
     }
 }
 @main struct VibeStudioApp: App {
@@ -262,5 +300,5 @@ s=s.replace('''            status = "Monitoring startup: " + error.localizedDesc
         }
     }
     func start()''')
-\np.write_text(s)
+p.write_text(s)
 print("Applied OneTake multitrack UI, audio-device pickers, and J/R shortcuts")
