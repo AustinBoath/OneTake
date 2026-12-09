@@ -86,6 +86,9 @@ p.write_text(s)
 PY
 python3 -m py_compile scripts/patch-features.py
 python3 scripts/patch-features.py
+/usr/bin/curl -fsSL https://raw.githubusercontent.com/AustinBoath/OneTake/main/scripts/hotfix-audio.py -o scripts/hotfix-audio.py
+python3 -m py_compile scripts/hotfix-audio.py
+python3 scripts/hotfix-audio.py
 echo "Building OneTake v0.3.0..."
 ./build.command
 mkdir -p "$HOME/Applications"
