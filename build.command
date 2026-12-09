@@ -6,14 +6,14 @@ swift build -c release
 APP="$PWD/OneTake.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp ".build/release/VibeStudio" "$APP/Contents/MacOS/VibeStudio"
+cp ".build/release/OneTake" "$APP/Contents/MacOS/OneTake"
 cp scripts/update.command "$APP/Contents/Resources/update.command"
 chmod +x "$APP/Contents/Resources/update.command"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>VibeStudio</string>
+<key>CFBundleExecutable</key><string>OneTake</string>
 <key>CFBundleIdentifier</key><string>io.github.austinboath.onetake</string>
 <key>CFBundleName</key><string>OneTake</string>
 <key>CFBundleDisplayName</key><string>OneTake</string>
