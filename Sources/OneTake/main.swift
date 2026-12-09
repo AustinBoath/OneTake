@@ -78,6 +78,75 @@ final class RawCapture: @unchecked Sendable {
     }
 }
 
+
+final class LivePitchTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "onetake.pitch-analysis", qos: .userInitiated)
+    private var latestFrequency: Double = 0
+    private var sampleCounter = 0
+    private var busy = false
+
+    func frequency() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        return latestFrequency
+    }
+
+    // Offload analysis off the real-time audio callback.
+    func analyse(_ buffer: AVAudioPCMBuffer, rate: Double) {
+        guard let channel = buffer.floatChannelData?.pointee else { return }
+        let frames = Int(buffer.frameLength)
+        guard frames >= 1024 else { return }
+        lock.lock()
+        sampleCounter += 1
+        let shouldRun = sampleCounter % 2 == 0 && !busy
+        if shouldRun { busy = true }
+        lock.unlock()
+        guard shouldRun else { return }
+        let samples = Array(UnsafeBufferPointer(start: channel, count: frames))
+        queue.async { [self] in
+            let detected = Self.estimate(samples, rate: rate)
+            lock.lock()
+            latestFrequency = detected
+            busy = false
+            lock.unlock()
+        }
+    }
+
+    private static func estimate(_ samples: [Float], rate: Double) -> Double {
+        // Normalised autocorrelation, only for voiced signals. Does not use
+        // the instrumental: input tap is pre-effects and pre-beat mixer.
+        let n = samples.count
+        guard n >= 1024 else { return 0 }
+        let rms = sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(n))
+        guard rms > 0.003 else { return 0 }
+        let minLag = max(1, Int(rate / 750))
+        let maxLag = min(n / 2 - 1, Int(rate / 75))
+        guard minLag < maxLag else { return 0 }
+        let strideSamples = 2
+        var bestLag = 0
+        var bestScore = 0.0
+        for lag in minLag...maxLag {
+            var sum = 0.0, left = 0.0, right = 0.0
+            var i = 0
+            while i < n - lag {
+                let x = Double(samples[i])
+                let y = Double(samples[i + lag])
+                sum += x * y
+                left += x * x
+                right += y * y
+                i += strideSamples
+            }
+            let score = sum / sqrt(max(1e-10, left * right))
+            if score > bestScore {
+                bestScore = score
+                bestLag = lag
+            }
+        }
+        guard bestScore >= 0.68, bestLag > 0 else { return 0 }
+        return rate / Double(bestLag)
+    }
+}
+
 @MainActor final class Studio: ObservableObject {
     @Published var status = "Connect wired headphones for live monitoring."
     @Published var title = "No instrumental loaded"
@@ -91,6 +160,12 @@ final class RawCapture: @unchecked Sendable {
     @Published var root = 0
     @Published var minor = true
     @Published var correction = 0.8
+    @Published var correctionOn = true
+    @Published var micGainDB = 9.0
+    @Published var voiceLevel = 0.85
+    @Published var beatLevel = 0.75
+    @Published var detectedNote = "—"
+    @Published var pitchStatus = "Pitch correction: awaiting microphone"
     @Published var layers = ["Lead", "Doubles", "Ad-libs"]
     @Published var layer = "Lead"
     @Published var takes: [VocalTake] = []
@@ -100,6 +175,12 @@ final class RawCapture: @unchecked Sendable {
     @Published var selectedOutput: AudioDeviceID = 0
     var engine = AVAudioEngine()
     var monitor = AVAudioMixerNode()
+    let gainEQ = AVAudioUnitEQ(numberOfBands: 0)
+    let compressor = AVAudioUnitDynamicsProcessor()
+    let pitchUnit = AVAudioUnitTimePitch()
+    let pitchTracker = LivePitchTracker()
+    private var lastPitchCents: Float = 0
+    private var pitchUsable = false
     var player = AVAudioPlayerNode()
     let capture = RawCapture()
     var beat: AVAudioFile?
@@ -145,26 +226,83 @@ final class RawCapture: @unchecked Sendable {
         rate = format.sampleRate
         engine.attach(monitor)
         engine.attach(player)
-        engine.connect(input, to: monitor, format: format)
+        engine.attach(gainEQ)
+        engine.attach(compressor)
+        engine.attach(pitchUnit)
+        // +dB is digital gain on the MONITOR path only. Raw WAV files remain untouched.
+        gainEQ.globalGain = Float(micGainDB)
+        compressor.threshold = -16
+        compressor.headRoom = 8
+        compressor.attackTime = 0.001
+        compressor.releaseTime = 0.08
+        compressor.masterGain = -2
+        pitchUnit.overlap = 4
+        pitchUnit.rate = 1
+        engine.connect(input, to: gainEQ, format: format)
+        engine.connect(gainEQ, to: compressor, format: nil)
+        engine.connect(compressor, to: pitchUnit, format: nil)
+        engine.connect(pitchUnit, to: monitor, format: nil)
         engine.connect(monitor, to: engine.mainMixerNode, format: nil)
         engine.connect(player, to: engine.mainMixerNode, format: nil)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [capture] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 3072, format: format) { [capture, pitchTracker] buffer, _ in
             capture.process(buffer)
+            pitchTracker.analyse(buffer, rate: format.sampleRate)
         }
-        monitor.outputVolume = monitoring ? 1 : 0
+        updateLevels()
         do {
             try engine.start()
             ready = true
-            status = "Microphone live — dry monitoring active. Pitch correction is under development."
+            pitchUsable = true
+            pitchStatus = "Listening for a sung note…"
+            status = "Live vocal monitoring enabled; pitch-corrected monitoring, dry vocal recording."
             timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.tick() }
             }
         } catch {
-            status = "Audio monitoring error: \(error.localizedDescription)"
+            // If the TimePitch node cannot initialise with the current device
+            // format, do not pretend pitch correction is active.
+            status = "Pitch-correction audio chain unsupported: \(error.localizedDescription)"
+            pitchStatus = "Pitch correction unavailable on selected audio device"
             ready = false
             active = false
         }
     }
+    func updateLevels() {
+        gainEQ.globalGain = Float(micGainDB)
+        monitor.outputVolume = monitoring ? Float(voiceLevel) : 0
+        player.volume = Float(beatLevel)
+    }
+
+    private func applyCorrection() {
+        guard ready, pitchUsable else { return }
+        let f = pitchTracker.frequency()
+        guard f >= 75, f <= 750, f.isFinite else {
+            detectedNote = "—"
+            // Don't jerk pitch on silent or unvoiced sounds.
+            return
+        }
+        let midi = 69 + 12 * log2(f / 440)
+        let scale: Set<Int> = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11]
+        let rounded = Int(midi.rounded())
+        var nearest = rounded
+        var distance = Double.infinity
+        for n in (rounded - 6)...(rounded + 6) {
+            let pc = ((n - root) % 12 + 12) % 12
+            let delta = abs(Double(n) - midi)
+            if scale.contains(pc), delta < distance {
+                nearest = n
+                distance = delta
+            }
+        }
+        let labels = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
+        detectedNote = labels[((nearest % 12) + 12) % 12]
+        // Avoid abrupt shifts that create jumps on detected octave mistakes.
+        let desired = correctionOn ? Float(max(-300, min(300, (Double(nearest) - midi) * 100 * correction))) : 0
+        lastPitchCents += (desired - lastPitchCents) * 0.48
+        pitchUnit.pitch = lastPitchCents
+        pitchStatus = correctionOn ? "Basic correction active (monitor only)" : "Correction bypassed"
+    }
+
     func importBeat() {
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [.audio]
@@ -198,6 +336,7 @@ final class RawCapture: @unchecked Sendable {
         } catch { status = error.localizedDescription }
     }
     func tick() {
+        applyCorrection()
         if playing, let time = player.lastRenderTime, let p = player.playerTime(forNodeTime: time) {
             position = min(duration, origin + Double(p.sampleTime) / p.sampleRate)
             if position >= duration - 0.03 {
@@ -381,7 +520,7 @@ struct MainView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("OneTake").font(.largeTitle.bold())
-                    Text("v0.3.0 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
+                    Text("v0.4.0 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Check updates") { model.checkUpdates() }
@@ -404,7 +543,7 @@ struct MainView: View {
                     ForEach(model.outputs) { d in Text(d.name).tag(d.id) }
                 }
                 Toggle("Live monitor", isOn: $model.monitoring).onChange(of: model.monitoring) { value in
-                    model.monitor.outputVolume = value ? 1 : 0
+                    model.updateLevels()
                 }
                 Button("Refresh") { model.refreshDevices() }
             }
@@ -415,13 +554,28 @@ struct MainView: View {
                     }
                 }.frame(width: 110)
                 Toggle("Minor", isOn: $model.minor)
-                Text("Pitch correction (planned)").font(.caption).foregroundStyle(.secondary)
-                Slider(value: $model.correction, in: 0...1).disabled(true).frame(maxWidth: 150)
+                Toggle("Pitch correction", isOn: $model.correctionOn).toggleStyle(.switch)
+                Text("Strength").font(.caption)
+                Slider(value: $model.correction, in: 0...1).frame(maxWidth: 120)
+                Text(model.detectedNote).font(.caption.monospacedDigit()).frame(width: 25)
                 Spacer()
                 Picker("Layer", selection: Binding(get: { model.layer }, set: { model.switchLayer($0) })) {
                     ForEach(model.layers, id: \.self) { Text($0).tag($0) }
                 }.frame(width: 180)
             }
+            HStack(spacing: 12) {
+                Label("Mic gain", systemImage: "mic.fill").font(.caption)
+                Slider(value: $model.micGainDB, in: 0...18, step: 1).frame(maxWidth: 110)
+                Text("+\(Int(model.micGainDB)) dB").font(.caption.monospacedDigit()).frame(width: 50)
+                Label("Voice", systemImage: "waveform").font(.caption)
+                Slider(value: $model.voiceLevel, in: 0...1).frame(maxWidth: 110)
+                Label("Beat", systemImage: "music.note").font(.caption)
+                Slider(value: $model.beatLevel, in: 0...1).frame(maxWidth: 110)
+            }
+            .onChange(of: model.micGainDB) { _ in model.updateLevels() }
+            .onChange(of: model.voiceLevel) { _ in model.updateLevels() }
+            .onChange(of: model.beatLevel) { _ in model.updateLevels() }
+            Text(model.pitchStatus).font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Text("MULTITRACK").font(.caption.bold()).foregroundStyle(.secondary)
                 Spacer()
@@ -473,8 +627,8 @@ struct MainView: View {
                 Button("R · Retry / archive") { model.retry() }
                     .keyboardShortcut("r", modifiers: [])
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
-                Button("J · Lock take & continue") { model.keep() }
-                    .keyboardShortcut("j", modifiers: [])
+                Button("Y · Lock take & continue") { model.keep() }
+                    .keyboardShortcut("y", modifiers: [])
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .buttonStyle(.borderedProminent).tint(.green)
             }.disabled(!model.playing)
