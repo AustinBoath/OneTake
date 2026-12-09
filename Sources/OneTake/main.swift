@@ -278,11 +278,11 @@ final class LivePitchTracker: @unchecked Sendable {
                 gainUsable = false
                 pitchUsable = false
                 pitchStatus = "Gain and pitch processing unavailable on this device"
-                status = "Direct mic monitoring active. Gain processing error: \\(gainError)"
+                status = "Direct mic monitoring active. Gain processing error: \(gainError)"
             } catch {
                 ready = false
                 active = false
-                status = "Audio monitoring failed: \\(error.localizedDescription)"
+                status = "Audio monitoring failed: \(error.localizedDescription)"
                 return
             }
         }
