@@ -228,5 +228,39 @@ s=s[:start]+'''struct StudioView: View {
     var body: some Scene { WindowGroup { StudioView() } }
 }
 '''
-p.write_text(s)
+# If the pitch unit cannot start (CoreAudio -10868), retry with direct dry monitoring.
+# This ensures headphones can receive microphone audio while pitch remains
+# experimental on incompatible hardware.
+s=s.replace('''            status = "Monitoring startup: " + error.localizedDescription
+        }
+    }
+    func start()''','''            do {
+                engine.attach(monitorMixer)
+                engine.attach(player)
+                engine.connect(input, to: monitorMixer, format: nil)
+                engine.connect(monitorMixer, to: engine.mainMixerNode, format: nil)
+                engine.connect(player, to: engine.mainMixerNode, format: nil)
+                input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [capture] buffer, _ in
+                    capture.lock.lock()
+                    defer { capture.lock.unlock() }
+                    do {
+                        if let file = capture.file {
+                            try file.write(from: buffer)
+                            capture.frames += Int64(buffer.frameLength)
+                        }
+                    } catch { capture.error = error.localizedDescription }
+                }
+                try engine.start()
+                ready = true
+                status = "Dry microphone monitoring active • pitch correction unavailable with this audio format"
+                timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.tick() }
+                }
+            } catch {
+                status = "Monitoring unavailable: " + error.localizedDescription
+            }
+        }
+    }
+    func start()''')
+\np.write_text(s)
 print("Applied OneTake multitrack UI, audio-device pickers, and J/R shortcuts")
