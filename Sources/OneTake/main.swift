@@ -290,7 +290,7 @@ final class LivePitchTracker: @unchecked Sendable {
                     : "Pitch unavailable; monitor gain and mix remain active"
                 status = route.1
                     ? "Live pitch correction, input gain and dry recording ready."
-                    : "Live monitoring ready (\\(route.0)); pitch processing fallback. Last error: \\(lastError)"
+                    : "Live monitoring ready (\(route.0)); pitch processing fallback. Last error: \(lastError)"
                 timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in self?.tick() }
                 }
@@ -314,11 +314,11 @@ final class LivePitchTracker: @unchecked Sendable {
             pitchUsable = false
             gainUsable = false
             pitchStatus = "Gain and pitch unavailable (direct monitoring)"
-            status = "Direct monitoring only. Audio processing error: \\(lastError)"
+            status = "Direct monitoring only. Audio processing error: \(lastError)"
         } catch {
             ready = false
             active = false
-            status = "Audio engine startup failed: \\(error.localizedDescription)"
+            status = "Audio engine startup failed: \(error.localizedDescription)"
         }
     }
     func updateLevels() {
@@ -578,7 +578,7 @@ struct MainView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("OneTake").font(.largeTitle.bold())
-                    Text("v0.4.0 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
+                    Text("v0.4.1 · CREATE NOW. PRODUCE LATER.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Check updates") { model.checkUpdates() }
