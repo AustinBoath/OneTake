@@ -9,7 +9,13 @@ fail(){ log "Update failed. Your existing app has been preserved. See: $1"; exit
 CUR=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST" 2>/dev/null || echo 0.0.0)
 TMP=$(/usr/bin/mktemp -d "/tmp/onetake-update.XXXXXXXX")
 trap '/bin/rm -rf "$TMP"' EXIT
-/usr/bin/curl -fsSL --retry 2 --connect-timeout 10 "https://api.github.com/repos/$REPO/releases/latest" -o "$TMP/release.json" || fail "Could not retrieve GitHub Releases."
+HTTP=$(/usr/bin/curl -sSL --retry 2 --connect-timeout 10 --max-time 20 -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/latest" -o "$TMP/release.json") || fail "Cannot reach GitHub. Check internet connection."
+if [ "$HTTP" = "404" ]; then
+  log "No OneTake releases have been published yet. Your installed v$CUR is unchanged."
+  exit 0
+fi
+[ "$HTTP" = "200" ] || fail "GitHub returned HTTP $HTTP."
+
 /usr/bin/python3 - "$TMP/release.json" "$CUR" > "$TMP/meta" <<'PY'
 import sys,json
 d=json.load(open(sys.argv[1]))
